@@ -44,6 +44,7 @@ export const DEFAULT_INVERTER_SETTINGS: InverterSettingsConfig = {
   backlightOn: 'Enable',
   alarmOnSourceInterrupt: 'Enable',
   faultCodeRecord: 'Enable',
+  batAlertPct: 20,
 };
 
 export const DEFAULT_DEVICE_CONFIG: DeviceConfig = {

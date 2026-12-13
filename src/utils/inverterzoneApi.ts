@@ -90,6 +90,30 @@ async function callProxyOrDirectForm<T>(
   return await safeParseJson<T>(directRes);
 }
 
+async function callProxyOrDirectGet<T>(proxyPath: string, directUrl: string): Promise<T | null> {
+  try {
+    const res = await fetch(getApiUrl(proxyPath));
+    const cType = res.headers.get('content-type') || '';
+    if (res.ok && cType.includes('application/json')) {
+      const json = await safeParseJson<{ ok?: boolean; data?: T; error?: string }>(res);
+      if (json && typeof json === 'object' && !Array.isArray(json) && 'ok' in json) {
+        if (json.ok === false) {
+          throw new Error(json.error || 'InverterZone request failed');
+        }
+        return json.data ?? null;
+      }
+      return json as unknown as T;
+    }
+  } catch {
+    // Fall through to direct CORS request
+  }
+  const directRes = await fetch(directUrl);
+  if (!directRes.ok) {
+    throw new Error(`InverterZone returned HTTP ${directRes.status}`);
+  }
+  return await safeParseJson<T>(directRes);
+}
+
 export interface CommandResult<T = unknown> {
   accepted: boolean;
   code?: string;
@@ -202,17 +226,86 @@ export async function fetchBatteryRunway(deviceId: string): Promise<BatteryRunwa
   };
 }
 
+export interface CloudEnergyInsights {
+  compareLabel: string | null;
+  previous: {
+    todaySolar: number;
+    todayGrid: number;
+    todayNetGrid: number;
+    todayNetSolar: number;
+    todayBattery: number;
+    todaySolarBattery: number;
+    todayGridBattery: number;
+    todayTotal: number;
+    todayLoad: number;
+    rate: number;
+  } | null;
+  gridOffMinutes: number | null;
+  peakSolarW: number | null;
+  peakSolarTime: string | null;
+  peakLoadW: number | null;
+  peakLoadTime: string | null;
+  billDay: number | null;
+  periodFrom: string | null;
+  periodTo: string | null;
+  bill: Record<string, unknown> | null;
+}
+
 export async function fetchEnergyInsights(
   deviceId: string,
   value = 'T'
-): Promise<unknown> {
+): Promise<CloudEnergyInsights | null> {
   const cleanId = deviceId.trim().toUpperCase();
-  return await callProxyOrDirectForm(
+  if (!cleanId) return null;
+  const raw = await callProxyOrDirectForm<Record<string, unknown>>(
     '/api/iz/energy-insights',
     { deviceId: cleanId, value },
     'https://inverterzone.com/api/getEnergyInsights',
     { device: cleanId, value }
   );
+  if (!raw || typeof raw !== 'object') return null;
+
+  const prevRaw =
+    raw.previous && typeof raw.previous === 'object'
+      ? (raw.previous as Record<string, unknown>)
+      : null;
+
+  return {
+    compareLabel: typeof raw.compareLabel === 'string' ? raw.compareLabel : null,
+    previous: prevRaw
+      ? {
+          todaySolar: Number(prevRaw.todaySolar ?? 0) || 0,
+          todayGrid: Number(prevRaw.todayGrid ?? 0) || 0,
+          todayNetGrid: Number(prevRaw.todayNetGrid ?? 0) || 0,
+          todayNetSolar: Number(prevRaw.todayNetSolar ?? 0) || 0,
+          todayBattery: Number(prevRaw.todayBattery ?? 0) || 0,
+          todaySolarBattery: Number(prevRaw.todaySolarBattery ?? 0) || 0,
+          todayGridBattery: Number(prevRaw.todayGridBattery ?? 0) || 0,
+          todayTotal: Number(prevRaw.todayTotal ?? 0) || 0,
+          todayLoad: Number(prevRaw.todayLoad ?? 0) || 0,
+          rate: Number(prevRaw.rate ?? 0) || 0,
+        }
+      : null,
+    gridOffMinutes:
+      raw.gridOffMinutes != null && Number.isFinite(Number(raw.gridOffMinutes))
+        ? Number(raw.gridOffMinutes)
+        : null,
+    peakSolarW:
+      raw.peakSolarW != null && Number.isFinite(Number(raw.peakSolarW))
+        ? Number(raw.peakSolarW)
+        : null,
+    peakSolarTime: typeof raw.peakSolarTime === 'string' ? raw.peakSolarTime : null,
+    peakLoadW:
+      raw.peakLoadW != null && Number.isFinite(Number(raw.peakLoadW))
+        ? Number(raw.peakLoadW)
+        : null,
+    peakLoadTime: typeof raw.peakLoadTime === 'string' ? raw.peakLoadTime : null,
+    billDay:
+      raw.billDay != null && Number.isFinite(Number(raw.billDay)) ? Number(raw.billDay) : null,
+    periodFrom: typeof raw.periodFrom === 'string' ? raw.periodFrom : null,
+    periodTo: typeof raw.periodTo === 'string' ? raw.periodTo : null,
+    bill: raw.bill && typeof raw.bill === 'object' ? (raw.bill as Record<string, unknown>) : null,
+  };
 }
 
 /* ================= 2. REMOTE INVERTER SETTINGS SYNC ================= */
@@ -300,6 +393,11 @@ export async function syncInverterFieldToCloud(
       return await sendInverterCommand(token, 'faultRecordSettings', {
         deviceId: cleanId,
         value: toBoolStr(value),
+      });
+    case 'batAlertPct':
+      return await sendInverterCommand(token, 'batAlertSettings', {
+        deviceId: cleanId,
+        value: String(Math.max(0, Math.min(95, Math.round(Number(value) || 0)))),
       });
     default:
       return null;
@@ -651,4 +749,335 @@ export async function fetchNearbyBatteries(options: {
     });
 
   return { radiusKm, items };
+}
+
+/* ================= 6. CLOUD WEATHER & FORECAST (v8.3.6) ================= */
+export interface CloudWeatherData {
+  city: string;
+  tempC: number;
+  feelsLikeC: number | null;
+  condition: string;
+  label: string;
+  day: boolean;
+  humidity: number | null;
+  cloudsPct: number | null;
+  windKmh: number | null;
+  visibilityKm: number | null;
+  aqi: number | null;
+  aqiLabel: string | null;
+  pm25: number | null;
+  sunrise: number | null;
+  sunset: number | null;
+  observedAt: number | null;
+  attribution: string | null;
+  source: string | null;
+  cityId: string | number | null;
+  country: string | null;
+  reason: string | null;
+}
+
+export interface WeatherCityOption {
+  id: number | string;
+  name: string;
+  country: string;
+}
+
+export async function fetchDeviceWeather(deviceId: string): Promise<CloudWeatherData | null> {
+  const cleanId = deviceId.trim().toUpperCase();
+  if (!cleanId) return null;
+  const raw = await callProxyOrDirectForm<Record<string, unknown>>(
+    '/api/iz/weather',
+    { deviceId: cleanId },
+    'https://inverterzone.com/api/getWeather',
+    { device: cleanId }
+  );
+  if (!raw || typeof raw !== 'object') return null;
+
+  return {
+    city: typeof raw.city === 'string' ? raw.city : '',
+    tempC: Number(raw.tempC ?? 0),
+    feelsLikeC: raw.feelsLikeC != null ? Number(raw.feelsLikeC) : null,
+    condition: typeof raw.condition === 'string' ? raw.condition : 'clear',
+    label: typeof raw.label === 'string' ? raw.label : 'Clear',
+    day: Boolean(raw.day),
+    humidity: raw.humidity != null ? Number(raw.humidity) : null,
+    cloudsPct: raw.cloudsPct != null ? Number(raw.cloudsPct) : null,
+    windKmh: raw.windKmh != null ? Number(raw.windKmh) : null,
+    visibilityKm: raw.visibilityKm != null ? Number(raw.visibilityKm) : null,
+    aqi: raw.aqi != null ? Number(raw.aqi) : null,
+    aqiLabel: typeof raw.aqiLabel === 'string' ? raw.aqiLabel : null,
+    pm25: raw.pm25 != null ? Number(raw.pm25) : null,
+    sunrise: raw.sunrise != null ? Number(raw.sunrise) : null,
+    sunset: raw.sunset != null ? Number(raw.sunset) : null,
+    observedAt: raw.observedAt != null ? Number(raw.observedAt) : null,
+    attribution: typeof raw.attribution === 'string' ? raw.attribution : null,
+    source: typeof raw.source === 'string' ? raw.source : null,
+    cityId:
+      typeof raw.cityId === 'string' || typeof raw.cityId === 'number' ? raw.cityId : null,
+    country: typeof raw.country === 'string' ? raw.country : null,
+    reason: typeof raw.reason === 'string' ? raw.reason : null,
+  };
+}
+
+export async function searchWeatherCities(
+  query: string,
+  token?: string
+): Promise<WeatherCityOption[]> {
+  const clean = query.trim();
+  if (!clean) return [];
+  const raw = await readCloudEndpoint<unknown[]>(
+    'weatherCities',
+    { token: token || '', value: clean },
+    token
+  );
+  const rows = Array.isArray(raw) ? raw : [];
+  return rows
+    .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+    .map((r) => ({
+      id: (r.id as number | string) ?? 0,
+      name: String(r.name ?? ''),
+      country: String(r.country ?? ''),
+    }))
+    .filter((c) => c.name);
+}
+
+export async function setDeviceWeatherCity(
+  token: string,
+  deviceId: string,
+  cityIdOrName: string | number
+): Promise<CommandResult> {
+  return await sendInverterCommand(token, 'setWeatherCity', {
+    deviceId: deviceId.trim().toUpperCase(),
+    value: String(cityIdOrName),
+  });
+}
+
+/* ================= 7. BACKUP WINDOW, BATTERY ALERT & NEARBY BMS ================= */
+export async function saveBackupWindow(
+  token: string,
+  deviceId: string,
+  startMinutes: number,
+  endMinutes: number
+): Promise<CommandResult> {
+  return await sendInverterCommand(token, 'setBackupWindow', {
+    deviceId: deviceId.trim().toUpperCase(),
+    value: `${Math.round(startMinutes)}-${Math.round(endMinutes)}`,
+  });
+}
+
+export async function resetBackupWindowAuto(
+  token: string,
+  deviceId: string
+): Promise<CommandResult> {
+  return await sendInverterCommand(token, 'setBackupWindow', {
+    deviceId: deviceId.trim().toUpperCase(),
+    value: 'auto',
+  });
+}
+
+export async function saveBatteryAlertSettings(
+  token: string,
+  deviceId: string,
+  percentValue: number
+): Promise<CommandResult> {
+  return await sendInverterCommand(token, 'batAlertSettings', {
+    deviceId: deviceId.trim().toUpperCase(),
+    value: String(Math.max(0, Math.min(95, Math.round(percentValue)))),
+  });
+}
+
+export interface NearbyBmsPlant {
+  mac: string;
+  name: string;
+  brand?: string;
+  model?: string;
+  battPercent?: number;
+  solarW: number;
+  peakW?: number;
+  distanceKm: number | null;
+  location?: string;
+}
+
+export async function fetchNearbyBmsFleet(options: {
+  token: string;
+  lat: number;
+  lng: number;
+}): Promise<NearbyBmsPlant[]> {
+  const raw = await readCloudEndpoint<{ data?: unknown[] }>(
+    'nearbyBms',
+    { lat: options.lat, lng: options.lng },
+    options.token
+  );
+  const rows = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray(raw.data)
+      ? raw.data
+      : [];
+
+  return rows
+    .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+    .map((r) => {
+      const mac = String(r.mac ?? r.deviceId ?? '').trim().toUpperCase();
+      return {
+        mac: mac || 'BMS',
+        name:
+          typeof r.name === 'string' && r.name.trim()
+            ? r.name.trim()
+            : `BMS Plant ${mac.slice(-6)}`,
+        brand: typeof r.brand === 'string' ? r.brand : undefined,
+        model: typeof r.model === 'string' ? r.model : undefined,
+        battPercent:
+          r.battPercent != null && Number.isFinite(Number(r.battPercent))
+            ? Number(r.battPercent)
+            : undefined,
+        solarW: Number(r.production ?? r.solar ?? 0) || 0,
+        peakW:
+          r.production != null && Number.isFinite(Number(r.production))
+            ? Number(r.production)
+            : undefined,
+        distanceKm:
+          r.distanceKm != null && Number.isFinite(Number(r.distanceKm))
+            ? Number(r.distanceKm)
+            : null,
+        location: typeof r.location === 'string' ? r.location : undefined,
+      };
+    });
+}
+
+/* ================= 8. ACCOUNT PROFILE, ACTIVE SESSIONS & DEVICE BINDING ================= */
+export interface CloudLoginSession {
+  id: string;
+  deviceName: string;
+  raw: Record<string, unknown>;
+}
+
+export async function fetchActiveLogins(token: string): Promise<CloudLoginSession[]> {
+  const raw = await readCloudEndpoint<unknown>('getMultiLogin', {}, token);
+  const rows = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { data?: unknown[] }).data)
+      ? (raw as { data: unknown[] }).data
+      : [];
+  return rows
+    .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+    .map((r, idx) => ({
+      id: String(r.id ?? idx),
+      deviceName: String(r.deviceName ?? r.device ?? 'Unknown Device'),
+      raw: r,
+    }));
+}
+
+export async function revokeLoginSession(
+  token: string,
+  loginId: string
+): Promise<CommandResult> {
+  return await sendInverterCommand(token, 'removeLogin', {
+    value: String(loginId),
+  });
+}
+
+export interface CloudUserProfile {
+  name: string;
+  email: string;
+  mobileNo: string;
+  city: string;
+  country: string;
+  timezone: string;
+}
+
+export interface CountryOption {
+  label: string;
+  value: string;
+}
+
+export async function fetchCloudUserProfile(token: string): Promise<CloudUserProfile | null> {
+  const raw = await readCloudEndpoint<Record<string, unknown>>('getUserData', {}, token);
+  if (!raw || typeof raw !== 'object') return null;
+  const obj =
+    raw.user && typeof raw.user === 'object' ? (raw.user as Record<string, unknown>) : raw;
+  return {
+    name: String(obj.name ?? obj.fullName ?? ''),
+    email: String(obj.email ?? ''),
+    mobileNo: String(obj.mobileNo ?? obj.mobile ?? obj.phone ?? ''),
+    city: String(obj.city ?? ''),
+    country: String(obj.country ?? ''),
+    timezone: String(obj.timezone ?? obj.timeZone ?? ''),
+  };
+}
+
+export async function saveCloudUserProfile(
+  token: string,
+  profile: CloudUserProfile
+): Promise<CommandResult> {
+  return await sendInverterCommand(token, 'saveUserData', {
+    name: profile.name,
+    city: profile.city,
+    mobileNo: profile.mobileNo,
+    email: profile.email,
+    country: profile.country,
+    timezone: profile.timezone,
+  });
+}
+
+export async function changeAccountPassword(
+  token: string,
+  newPassword: string
+): Promise<CommandResult> {
+  return await sendInverterCommand(token, 'changePassword', {
+    value: newPassword,
+  });
+}
+
+export async function fetchCountriesList(): Promise<CountryOption[]> {
+  const raw = await callProxyOrDirectGet<unknown[]>(
+    '/api/iz/countries',
+    'https://inverterzone.com/api/getCountries'
+  );
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+    .map((c) => ({
+      label: String(c.label ?? c.name ?? ''),
+      value: String(c.value ?? c.code ?? ''),
+    }))
+    .filter((c) => c.label && c.value);
+}
+
+export async function fetchTimeZonesList(): Promise<string[]> {
+  const raw = await callProxyOrDirectGet<unknown[]>(
+    '/api/iz/timezones',
+    'https://inverterzone.com/api/getTimeZones'
+  );
+  if (!Array.isArray(raw)) return [];
+  return raw.map((tz) => String(tz)).filter(Boolean);
+}
+
+export async function bindUserDeviceCloud(
+  token: string,
+  params: {
+    deviceId: string;
+    name: string;
+    brand: string;
+    model: string;
+    latitude?: string;
+    longitude?: string;
+  }
+): Promise<CommandResult> {
+  return await sendInverterCommand(token, 'addUserDevice', {
+    deviceId: params.deviceId.trim().toUpperCase(),
+    name: params.name.trim(),
+    brand: params.brand.trim(),
+    model: params.model.trim(),
+    latitude: params.latitude ?? '',
+    longitude: params.longitude ?? '',
+  });
+}
+
+export async function unbindUserDeviceCloud(
+  token: string,
+  deviceId: string
+): Promise<CommandResult> {
+  return await sendInverterCommand(token, 'removeUserDevice', {
+    deviceId: deviceId.trim().toUpperCase(),
+  });
 }

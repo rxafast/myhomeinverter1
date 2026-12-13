@@ -2321,6 +2321,14 @@ Respond ONLY with a single raw JSON object (no markdown code fences) matching th
     'profileAnalyse',
     'profileReplay',
     'profileUnpublish',
+    'setBackupWindow',
+    'batAlertSettings',
+    'setWeatherCity',
+    'removeLogin',
+    'saveUserData',
+    'changePassword',
+    'addUserDevice',
+    'removeUserDevice',
   ]);
 
   const IZ_CLOUD_READ_ACTIONS = new Set([
@@ -2335,6 +2343,10 @@ Respond ONLY with a single raw JSON object (no markdown code fences) matching th
     'checkOwnerAccess',
     'favDevicesMore',
     'nearbyBatteries',
+    'nearbyBms',
+    'getMultiLogin',
+    'getUserData',
+    'weatherCities',
     'aiStatus',
     'aiSessions',
     'profiles',
@@ -2512,6 +2524,62 @@ Respond ONLY with a single raw JSON object (no markdown code fences) matching th
       res.status(502).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Failed to fetch energy insights',
+      });
+    }
+  });
+
+  app.post('/api/iz/weather', async (req, res) => {
+    try {
+      const deviceId = String(req.body?.deviceId ?? req.body?.device ?? '').trim().toUpperCase();
+      if (!/^[A-Za-z0-9_-]{4,32}$/.test(deviceId)) {
+        res.status(400).json({ ok: false, error: 'Valid deviceId required.' });
+        return;
+      }
+      const data = await forwardInverterZoneForm(
+        'https://inverterzone.com/api/getWeather',
+        { device: deviceId }
+      );
+      res.json({ ok: true, data });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to fetch device weather',
+      });
+    }
+  });
+
+  app.get('/api/iz/countries', async (_req, res) => {
+    try {
+      const data = await scheduleUpstreamRequest('high', async () => {
+        const upstream = await fetch('https://inverterzone.com/api/getCountries');
+        if (!upstream.ok) {
+          throw new Error(`InverterZone returned HTTP ${upstream.status}`);
+        }
+        return (await upstream.json()) as unknown;
+      });
+      res.json({ ok: true, data });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to fetch countries list',
+      });
+    }
+  });
+
+  app.get('/api/iz/timezones', async (_req, res) => {
+    try {
+      const data = await scheduleUpstreamRequest('high', async () => {
+        const upstream = await fetch('https://inverterzone.com/api/getTimeZones');
+        if (!upstream.ok) {
+          throw new Error(`InverterZone returned HTTP ${upstream.status}`);
+        }
+        return (await upstream.json()) as unknown;
+      });
+      res.json({ ok: true, data });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to fetch timezones list',
       });
     }
   });

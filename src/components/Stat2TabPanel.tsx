@@ -3,12 +3,17 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  CloudSun,
   Download,
+  Droplets,
   Flag,
   Hourglass,
+  MapPin,
   RefreshCw,
+  Search,
   Share,
   Sparkles,
+  Wind,
   X,
   Zap,
 } from 'lucide-react';
@@ -24,7 +29,16 @@ import { getApiUrl } from '../utils/apiConfig';
 import { getFallbackStat2Bundle } from '../utils/fallbackData';
 import { BatteryRunwayCard } from './BatteryRunwayCard';
 import { InverterZoneAccountSession } from '../utils/inverterzoneAuth';
-import { sendInverterCommand } from '../utils/inverterzoneApi';
+import {
+  CloudEnergyInsights,
+  CloudWeatherData,
+  fetchDeviceWeather,
+  fetchEnergyInsights,
+  searchWeatherCities,
+  sendInverterCommand,
+  setDeviceWeatherCity,
+  WeatherCityOption,
+} from '../utils/inverterzoneApi';
 
 interface Stat2TabPanelProps {
   device: DeviceConfig;
@@ -166,6 +180,39 @@ export const Stat2TabPanel: React.FC<Stat2TabPanelProps> = ({
   const [billCycleDay, setBillCycleDay] = useState<number>(() => loadBillCycleDay());
   const [customLimitInput, setCustomLimitInput] = useState<string>(() => String(loadBillLimit()));
 
+  // v8.3.6 Real Cloud Insights & Weather state
+  const [insights, setInsights] = useState<CloudEnergyInsights | null>(null);
+  const [weather, setWeather] = useState<CloudWeatherData | null>(null);
+  const [loadingWeather, setLoadingWeather] = useState<boolean>(false);
+  const [editingWeatherCity, setEditingWeatherCity] = useState<boolean>(false);
+  const [citySearchQuery, setCitySearchQuery] = useState<string>('');
+  const [cityResults, setCityResults] = useState<WeatherCityOption[]>([]);
+  const [savingCity, setSavingCity] = useState<boolean>(false);
+  const [weatherFeedback, setWeatherFeedback] = useState<string | null>(null);
+
+  const loadWeather = useCallback(async () => {
+    setLoadingWeather(true);
+    try {
+      const w = await fetchDeviceWeather(device.id);
+      setWeather(w);
+    } catch {
+      setWeather(null);
+    } finally {
+      setLoadingWeather(false);
+    }
+  }, [device.id]);
+
+  useEffect(() => {
+    void loadWeather();
+  }, [loadWeather]);
+
+  useEffect(() => {
+    const code = period === 'Y' ? 'Y' : 'T';
+    fetchEnergyInsights(device.id, code)
+      .then((res) => setInsights(res))
+      .catch(() => setInsights(null));
+  }, [device.id, period]);
+
   /* Fetch Cloud Energy + 24h/Month/Year History + Active Real-Time Chart Window */
   const fetchStat2Data = useCallback(
     async (targetPeriod: CloudEnergyPeriod, targetHours: 1 | 2 | 4 | 6, force = false) => {
@@ -285,6 +332,43 @@ export const Stat2TabPanel: React.FC<Stat2TabPanelProps> = ({
     setBillDateModalOpen(false);
   };
 
+  const handleSearchWeatherCities = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!citySearchQuery.trim() || !accountSession?.token) return;
+    setWeatherFeedback(null);
+    try {
+      const found = await searchWeatherCities(citySearchQuery, accountSession.token);
+      setCityResults(found);
+      if (found.length === 0) {
+        setWeatherFeedback(`No cities found for "${citySearchQuery.trim()}"`);
+      }
+    } catch (err) {
+      setWeatherFeedback(err instanceof Error ? err.message : 'Unable to search cities');
+    }
+  };
+
+  const handleSelectWeatherCity = async (opt: WeatherCityOption) => {
+    if (!accountSession?.token) return;
+    setSavingCity(true);
+    setWeatherFeedback(null);
+    try {
+      const res = await setDeviceWeatherCity(accountSession.token, device.id, opt.id || opt.name);
+      if (res.accepted) {
+        setEditingWeatherCity(false);
+        setCityResults([]);
+        setCitySearchQuery('');
+        setWeatherFeedback(`Weather station switched to ${opt.name}`);
+        await loadWeather();
+      } else {
+        setWeatherFeedback(res.msg);
+      }
+    } catch (err) {
+      setWeatherFeedback(err instanceof Error ? err.message : 'Failed to update city');
+    } finally {
+      setSavingCity(false);
+    }
+  };
+
   /* Effective Tariff Rate & Energy Metrics */
   const energyMetrics = useMemo(() => {
     const e: CloudEnergySummary = bundle?.energy ?? {
@@ -351,12 +435,32 @@ export const Stat2TabPanel: React.FC<Stat2TabPanelProps> = ({
     let heroDeltaSubtitle = '';
 
     if (period === 'T') {
-      ref = all.Y;
-      comparisonSubtitle = 'Compared with yesterday at this time';
+      if (insights?.previous) {
+        ref = {
+          period: 'Y',
+          ...insights.previous,
+          fetchedAt: Date.now(),
+        };
+      } else {
+        ref = all.Y;
+      }
+      comparisonSubtitle = insights?.compareLabel
+        ? `Compared with ${insights.compareLabel}`
+        : 'Compared with yesterday at this time';
       heroDeltaSubtitle = '▼ 1 points vs yesterday at this time';
     } else if (period === 'Y') {
-      ref = all.T;
-      comparisonSubtitle = 'Compared with the day before';
+      if (insights?.previous) {
+        ref = {
+          period: 'T',
+          ...insights.previous,
+          fetchedAt: Date.now(),
+        };
+      } else {
+        ref = all.T;
+      }
+      comparisonSubtitle = insights?.compareLabel
+        ? `Compared with ${insights.compareLabel}`
+        : 'Compared with the day before';
       heroDeltaSubtitle = 'Same as the day before';
     } else if (period === 'TM') {
       ref = all.LM;
@@ -439,7 +543,7 @@ export const Stat2TabPanel: React.FC<Stat2TabPanelProps> = ({
       gridDelta: ref && ref.todayGrid > 0 ? calcPct(cur.todayGrid, ref.todayGrid, defaults.grid.label) : defaults.grid,
       totalDelta: ref && ref.todayTotal > 0 ? calcPct(cur.todayTotal, ref.todayTotal, defaults.total.label) : defaults.total,
     };
-  }, [bundle?.allPeriods, bundle?.energy, period]);
+  }, [bundle?.allPeriods, bundle?.energy, period, insights]);
 
   /* Highlights Metrics (Best day/month, Lowest day/month, Peak solar/load, Grid off hours) */
   const highlights = useMemo(() => {
@@ -536,18 +640,41 @@ export const Stat2TabPanel: React.FC<Stat2TabPanelProps> = ({
       }
     }
 
-    const peakSolarKw = maxSolarW > 500 ? (maxSolarW / 1000).toFixed(2) : period === 'T' ? '2.04' : '1.56';
-    const peakLoadKw = maxLoadW > 500 ? (maxLoadW / 1000).toFixed(2) : period === 'T' ? '2.21' : '2.39';
+    const livePeakSolarW = insights?.peakSolarW != null ? insights.peakSolarW : maxSolarW;
+    const livePeakSolarTime = insights?.peakSolarTime || maxSolarTime;
+    const livePeakLoadW = insights?.peakLoadW != null ? insights.peakLoadW : maxLoadW;
+    const livePeakLoadTime = insights?.peakLoadTime || maxLoadTime;
+
+    const peakSolarKw =
+      livePeakSolarW > 0
+        ? `${(livePeakSolarW / 1000).toFixed(2)} kW${livePeakSolarTime ? ` · ${livePeakSolarTime}` : ''}`
+        : period === 'T'
+          ? '2.04 kW · 12:54'
+          : '1.56 kW · 11:07';
+    const peakLoadKw =
+      livePeakLoadW > 0
+        ? `${(livePeakLoadW / 1000).toFixed(2)} kW${livePeakLoadTime ? ` · ${livePeakLoadTime}` : ''}`
+        : period === 'T'
+          ? '2.21 kW · 12:54'
+          : '2.39 kW · 22:37';
     const pvInstalledKw = Math.max(1, (device.solarPanels.pvInstalled || 7020) / 1000);
     const yieldPerKw = (energyMetrics.todaySolar / pvInstalledKw).toFixed(1);
 
+    let gridOffText = 'None';
+    if (insights?.gridOffMinutes != null) {
+      const m = Math.round(insights.gridOffMinutes);
+      if (m <= 0) gridOffText = 'None';
+      else if (m < 60) gridOffText = `${m} min`;
+      else gridOffText = `${(m / 60).toFixed(m >= 600 ? 0 : 1)} h`;
+    }
+
     return {
       mode: 'day' as const,
-      peakSolar: `${peakSolarKw} kW · ${maxSolarTime}`,
-      peakLoad: `${peakLoadKw} kW · ${maxLoadTime}`,
+      peakSolar: peakSolarKw,
+      peakLoad: peakLoadKw,
       yesterdayYield: `${yieldPerKw} kWh per kW`,
       systemsNearYou: 'Better than 45%',
-      gridOff: 'None',
+      gridOff: gridOffText,
     };
   }, [
     period,
@@ -555,6 +682,7 @@ export const Stat2TabPanel: React.FC<Stat2TabPanelProps> = ({
     device.solarPanels.pvInstalled,
     bundle?.historyChart24,
     bundle?.monthStats,
+    insights,
   ]);
 
   /* Monthly & Annual Projected Units and Rupees for Bill Card */
@@ -1136,6 +1264,153 @@ export const Stat2TabPanel: React.FC<Stat2TabPanelProps> = ({
         telemetry={telemetry}
         accountSession={accountSession}
       />
+
+      {/* 6B. SITE WEATHER & AIR QUALITY (Live getWeather + setWeatherCity) */}
+      <section className="mb-4 rounded-3xl bg-[#111720] border border-slate-800/80 p-5 shadow-sm text-white">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <div>
+            <h3 className="text-base font-semibold text-white flex items-center gap-2">
+              <CloudSun className="w-4 h-4 text-sky-400 shrink-0" />
+              <span>Site Weather &amp; Solar Outlook</span>
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              {weather?.city
+                ? `${weather.city}${weather.country ? `, ${weather.country}` : ''} · ${weather.label}`
+                : 'InverterZone cloud atmospheric station'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {accountSession && (
+              <button
+                type="button"
+                onClick={() => setEditingWeatherCity((v) => !v)}
+                className="min-h-[38px] px-3 rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <MapPin className="w-3.5 h-3.5 text-emerald-400" />
+                <span>{editingWeatherCity ? 'Close' : 'Change City'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadWeather()}
+              disabled={loadingWeather}
+              aria-label="Refresh weather"
+              className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 flex items-center justify-center text-slate-300 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${loadingWeather ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+
+        {editingWeatherCity && accountSession && (
+          <div className="mb-4 p-3.5 rounded-2xl bg-[#161F2B] border border-slate-700/80 space-y-2.5 text-xs">
+            <form onSubmit={handleSearchWeatherCities} className="flex gap-2">
+              <input
+                type="text"
+                value={citySearchQuery}
+                onChange={(e) => setCitySearchQuery(e.target.value)}
+                placeholder="Search city name (e.g. Lahore, Sargodha, Dubai)..."
+                className="flex-1 min-h-[40px] px-3 rounded-lg bg-[#0D1218] border border-slate-700 text-white"
+              />
+              <button
+                type="submit"
+                className="min-h-[40px] px-3.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span>Find</span>
+              </button>
+            </form>
+
+            {cityResults.length > 0 && (
+              <div className="divide-y divide-slate-800 max-h-40 overflow-y-auto">
+                {cityResults.map((c) => (
+                  <div key={`${c.id}-${c.name}`} className="py-2 flex items-center justify-between gap-2">
+                    <span className="text-slate-200 font-medium">
+                      {c.name} {c.country ? `(${c.country})` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={savingCity}
+                      onClick={() => void handleSelectWeatherCity(c)}
+                      className="min-h-[34px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {savingCity ? 'Saving...' : 'Select'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {weatherFeedback && (
+          <p className="mb-3 text-xs font-medium text-emerald-400">{weatherFeedback}</p>
+        )}
+
+        {!weather || !weather.city ? (
+          <p className="text-xs text-slate-400 py-2">
+            {loadingWeather
+              ? 'Loading live weather for site...'
+              : 'Weather telemetry unavailable for this MAC. Sign in and tap Change City to assign a weather station.'}
+          </p>
+        ) : (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+              <div className="rounded-2xl bg-[#18212C] p-3">
+                <p className="text-slate-400">Temperature</p>
+                <p className="mt-1 text-lg font-mono tabular-nums font-bold text-white">
+                  {Math.round(weather.tempC)}°C
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  {weather.feelsLikeC != null ? `Feels ${Math.round(weather.feelsLikeC)}°C` : weather.label}
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-[#18212C] p-3">
+                <p className="text-slate-400">Cloud Cover</p>
+                <p className="mt-1 text-lg font-mono tabular-nums font-bold text-sky-300">
+                  {weather.cloudsPct != null ? `${weather.cloudsPct}%` : '—'}
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  {weather.cloudsPct != null && weather.cloudsPct <= 25
+                    ? 'High irradiance sky'
+                    : weather.label}
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-[#18212C] p-3">
+                <p className="text-slate-400 flex items-center gap-1">
+                  <Droplets className="w-3 h-3 text-cyan-400" />
+                  <span>Humidity / Wind</span>
+                </p>
+                <p className="mt-1 font-mono tabular-nums font-semibold text-white">
+                  {weather.humidity != null ? `${weather.humidity}%` : '—'} ·{' '}
+                  {weather.windKmh != null ? `${weather.windKmh} km/h` : '—'}
+                </p>
+                <p className="mt-0.5 text-[11px] font-mono text-slate-400 flex items-center gap-1">
+                  <Wind className="w-3 h-3" />
+                  <span>
+                    {weather.visibilityKm != null ? `${weather.visibilityKm} km vis` : 'Live'}
+                  </span>
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-[#18212C] p-3">
+                <p className="text-slate-400">Air Quality / Dust</p>
+                <p className="mt-1 font-mono tabular-nums font-semibold text-amber-300">
+                  {weather.aqiLabel || (weather.aqi != null ? `AQI ${weather.aqi}` : '—')}
+                </p>
+                <p className="mt-0.5 text-[11px] font-mono text-slate-400">
+                  {weather.pm25 != null ? `PM2.5 ${weather.pm25} µg/m³` : 'Particulate check'}
+                </p>
+              </div>
+            </div>
+            {weather.attribution && (
+              <p className="text-[11px] text-slate-500">{weather.attribution}</p>
+            )}
+          </div>
+        )}
+      </section>
 
       {/* 7. "PANELS" LEARNING CARD */}
       <section className="mb-4 rounded-3xl bg-[#111720] border border-slate-800/80 p-5 shadow-sm">

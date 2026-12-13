@@ -123,6 +123,7 @@ export interface InverterSettingsConfig {
   backlightOn: EnableDisable;
   alarmOnSourceInterrupt: EnableDisable;
   faultCodeRecord: EnableDisable;
+  batAlertPct?: number;
 }
 
 export interface DeviceConfig {

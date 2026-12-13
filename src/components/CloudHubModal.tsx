@@ -2,17 +2,38 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   BatteryCharging,
   GitMerge,
+  KeyRound,
   Loader2,
   LogIn,
+  LogOut,
   Plus,
   RefreshCw,
+  Router,
+  Save,
   Search,
   Share2,
   ShieldCheck,
+  Smartphone,
   Trash2,
+  UserCog,
   X,
 } from 'lucide-react';
-import { readCloudEndpoint, sendInverterCommand } from '../utils/inverterzoneApi';
+import {
+  bindUserDeviceCloud,
+  changeAccountPassword,
+  CloudLoginSession,
+  CloudUserProfile,
+  CountryOption,
+  fetchActiveLogins,
+  fetchCloudUserProfile,
+  fetchCountriesList,
+  fetchTimeZonesList,
+  readCloudEndpoint,
+  revokeLoginSession,
+  saveCloudUserProfile,
+  sendInverterCommand,
+  unbindUserDeviceCloud,
+} from '../utils/inverterzoneApi';
 import { InverterZoneAccountSession } from '../utils/inverterzoneAuth';
 
 interface CloudHubModalProps {
@@ -23,7 +44,7 @@ interface CloudHubModalProps {
   onClose: () => void;
 }
 
-type HubTab = 'sharing' | 'bms' | 'dualpv';
+type HubTab = 'sharing' | 'bms' | 'dualpv' | 'account';
 
 export const CloudHubModal: React.FC<CloudHubModalProps> = ({
   open,
@@ -49,6 +70,25 @@ export const CloudHubModal: React.FC<CloudHubModalProps> = ({
   const [dualPvDevices, setDualPvDevices] = useState<Array<Record<string, unknown>>>([]);
   const [dualPvQuery, setDualPvQuery] = useState('');
   const [dualPvSearchRes, setDualPvSearchRes] = useState<Array<Record<string, unknown>>>([]);
+
+  // Account, Active Logins & Device Binding state
+  const [activeLogins, setActiveLogins] = useState<CloudLoginSession[]>([]);
+  const [profile, setProfile] = useState<CloudUserProfile>({
+    name: '',
+    email: '',
+    mobileNo: '',
+    city: '',
+    country: 'PK',
+    timezone: 'Asia/Karachi',
+  });
+  const [countries, setCountries] = useState<CountryOption[]>([]);
+  const [timezones, setTimezones] = useState<string[]>([]);
+  const [newPassword, setNewPassword] = useState('');
+  const [bindMac, setBindMac] = useState('');
+  const [bindName, setBindName] = useState('');
+  const [bindBrand, setBindBrand] = useState('Fronus');
+  const [bindModel, setBindModel] = useState('');
+  const [confirmUnbind, setConfirmUnbind] = useState(false);
 
   const loadTabData = useCallback(async () => {
     if (!accountSession?.token) return;
@@ -91,7 +131,7 @@ export const CloudHubModal: React.FC<CloudHubModalProps> = ({
         setBmsDevices(
           rows.filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
         );
-      } else {
+      } else if (tab === 'dualpv') {
         const raw = await readCloudEndpoint<unknown>(
           'getDualPVDevices',
           { pageNumber: '1' },
@@ -105,13 +145,24 @@ export const CloudHubModal: React.FC<CloudHubModalProps> = ({
         setDualPvDevices(
           rows.filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
         );
+      } else {
+        const [logins, userData, countryOpts, tzOpts] = await Promise.all([
+          fetchActiveLogins(accountSession.token).catch(() => []),
+          fetchCloudUserProfile(accountSession.token).catch(() => null),
+          countries.length === 0 ? fetchCountriesList().catch(() => []) : Promise.resolve(countries),
+          timezones.length === 0 ? fetchTimeZonesList().catch(() => []) : Promise.resolve(timezones),
+        ]);
+        setActiveLogins(logins);
+        if (userData) setProfile(userData);
+        if (countryOpts.length > 0) setCountries(countryOpts);
+        if (tzOpts.length > 0) setTimezones(tzOpts);
       }
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Unable to fetch cloud fleet data');
     } finally {
       setLoading(false);
     }
-  }, [accountSession?.token, tab, deviceId]);
+  }, [accountSession?.token, tab, deviceId, countries, timezones]);
 
   useEffect(() => {
     if (open && accountSession?.token) {
@@ -217,6 +268,91 @@ export const CloudHubModal: React.FC<CloudHubModalProps> = ({
     } catch {}
   };
 
+  const handleRevokeSession = async (loginId: string) => {
+    if (!accountSession?.token) return;
+    try {
+      const res = await revokeLoginSession(accountSession.token, loginId);
+      setStatusMsg(res.msg);
+      if (res.accepted) {
+        setActiveLogins((prev) => prev.filter((item) => item.id !== loginId));
+      }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to remove login session');
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accountSession?.token) return;
+    setLoading(true);
+    try {
+      const res = await saveCloudUserProfile(accountSession.token, profile);
+      setStatusMsg(res.accepted ? 'Cloud account profile updated' : res.msg);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to save profile');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accountSession?.token || !newPassword.trim()) return;
+    setLoading(true);
+    try {
+      const res = await changeAccountPassword(accountSession.token, newPassword.trim());
+      setStatusMsg(res.msg);
+      if (res.accepted) setNewPassword('');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to change password');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleBindDevice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accountSession?.token || !bindMac.trim()) return;
+    setLoading(true);
+    try {
+      const res = await bindUserDeviceCloud(accountSession.token, {
+        deviceId: bindMac,
+        name: bindName || bindMac.toUpperCase(),
+        brand: bindBrand,
+        model: bindModel || 'Inverter',
+      });
+      setStatusMsg(res.msg);
+      if (res.accepted) {
+        setBindMac('');
+        setBindName('');
+        setBindModel('');
+      }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to register inverter MAC');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleUnbindCurrentDevice = async () => {
+    if (!accountSession?.token) return;
+    if (!confirmUnbind) {
+      setConfirmUnbind(true);
+      setTimeout(() => setConfirmUnbind(false), 5000);
+      return;
+    }
+    setConfirmUnbind(false);
+    setLoading(true);
+    try {
+      const res = await unbindUserDeviceCloud(accountSession.token, deviceId);
+      setStatusMsg(res.msg);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to unbind device');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="fixed inset-0 bg-black/55 backdrop-blur-xs" onClick={onClose} aria-hidden="true" />
@@ -227,7 +363,7 @@ export const CloudHubModal: React.FC<CloudHubModalProps> = ({
       >
         <div className="flex items-center justify-between gap-3 mb-4">
           <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-            Cloud Fleet · BMS · Dual-PV &amp; Sharing
+            Cloud Fleet · BMS · Dual-PV &amp; Account
           </h2>
           <button
             type="button"
@@ -242,7 +378,7 @@ export const CloudHubModal: React.FC<CloudHubModalProps> = ({
         {!accountSession ? (
           <div className="py-8 text-center space-y-3">
             <p className="text-xs text-slate-600 dark:text-slate-300">
-              Sign in with your InverterZone account to manage shared device access, BMS packs, and Dual-PV links.
+              Sign in with your InverterZone account to manage shared device access, BMS packs, Dual-PV links, and active mobile sessions.
             </p>
             <button
               type="button"
@@ -265,6 +401,7 @@ export const CloudHubModal: React.FC<CloudHubModalProps> = ({
                     { id: 'sharing', label: 'Sharing', Icon: Share2 },
                     { id: 'bms', label: 'BMS Packs', Icon: BatteryCharging },
                     { id: 'dualpv', label: 'Dual-PV', Icon: GitMerge },
+                    { id: 'account', label: 'Account & Logins', Icon: UserCog },
                   ] as const
                 ).map((item) => (
                   <button
@@ -478,6 +615,207 @@ export const CloudHubModal: React.FC<CloudHubModalProps> = ({
                     })
                   )}
                 </div>
+              </div>
+            )}
+
+            {tab === 'account' && (
+              <div className="space-y-5 max-h-[62vh] overflow-y-auto pr-1 text-xs">
+                {/* Active Logins Manager */}
+                <div className="space-y-2">
+                  <h3 className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <Smartphone className="w-4 h-4 text-emerald-500" />
+                    <span>Active Logged-In Devices ({activeLogins.length})</span>
+                  </h3>
+                  {activeLogins.length === 0 ? (
+                    <p className="text-slate-500 py-2">
+                      {loading ? 'Loading active logins...' : 'No active mobile/web login records returned.'}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {activeLogins.map((sess) => (
+                        <div key={sess.id} className="py-2 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 dark:text-white truncate">
+                              {sess.deviceName}
+                            </p>
+                            <p className="font-mono text-[11px] text-slate-500">Session ID {sess.id}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleRevokeSession(sess.id)}
+                            className="min-h-[36px] px-3 rounded-lg bg-slate-100 dark:bg-[#1E2732] hover:text-rose-500 font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            <LogOut className="w-3.5 h-3.5" />
+                            <span>Sign Out</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Cloud User Profile */}
+                <form onSubmit={handleSaveProfile} className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <h3 className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <UserCog className="w-4 h-4 text-sky-500" />
+                    <span>Cloud Account Profile</span>
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={profile.name}
+                      onChange={(e) => setProfile((p) => ({ ...p, name: e.target.value }))}
+                      placeholder="Full Name"
+                      className="min-h-[40px] px-3 rounded-xl bg-slate-100 dark:bg-[#121820] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white"
+                    />
+                    <input
+                      type="email"
+                      value={profile.email}
+                      onChange={(e) => setProfile((p) => ({ ...p, email: e.target.value }))}
+                      placeholder="Email Address"
+                      className="min-h-[40px] px-3 rounded-xl bg-slate-100 dark:bg-[#121820] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white"
+                    />
+                    <input
+                      type="text"
+                      value={profile.mobileNo}
+                      onChange={(e) => setProfile((p) => ({ ...p, mobileNo: e.target.value }))}
+                      placeholder="Mobile Number"
+                      className="min-h-[40px] px-3 rounded-xl bg-slate-100 dark:bg-[#121820] border border-slate-300 dark:border-slate-700 font-mono text-slate-900 dark:text-white"
+                    />
+                    <input
+                      type="text"
+                      value={profile.city}
+                      onChange={(e) => setProfile((p) => ({ ...p, city: e.target.value }))}
+                      placeholder="City"
+                      className="min-h-[40px] px-3 rounded-xl bg-slate-100 dark:bg-[#121820] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white"
+                    />
+                    <select
+                      aria-label="Account Country"
+                      value={profile.country}
+                      onChange={(e) => setProfile((p) => ({ ...p, country: e.target.value }))}
+                      className="min-h-[40px] px-3 rounded-xl bg-slate-100 dark:bg-[#121820] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white"
+                    >
+                      {countries.length === 0 ? (
+                        <option value={profile.country || 'PK'}>{profile.country || 'PK'}</option>
+                      ) : (
+                        countries.map((c) => (
+                          <option key={c.value} value={c.value}>
+                            {c.label}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                    <select
+                      aria-label="Account Timezone"
+                      value={profile.timezone}
+                      onChange={(e) => setProfile((p) => ({ ...p, timezone: e.target.value }))}
+                      className="min-h-[40px] px-3 rounded-xl bg-slate-100 dark:bg-[#121820] border border-slate-300 dark:border-slate-700 font-mono text-slate-900 dark:text-white"
+                    >
+                      {timezones.length === 0 ? (
+                        <option value={profile.timezone || 'Asia/Karachi'}>
+                          {profile.timezone || 'Asia/Karachi'}
+                        </option>
+                      ) : (
+                        timezones.map((tz) => (
+                          <option key={tz} value={tz}>
+                            {tz}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Save Cloud Profile</span>
+                  </button>
+                </form>
+
+                {/* Register / Remove Dongle on Cloud Account */}
+                <form onSubmit={handleBindDevice} className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <Router className="w-4 h-4 text-amber-500" />
+                      <span>Register / Unbind Cloud Dongle</span>
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => void handleUnbindCurrentDevice()}
+                      className={`min-h-[34px] px-3 rounded-lg font-semibold cursor-pointer ${
+                        confirmUnbind
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-slate-100 dark:bg-[#1E2732] text-rose-500'
+                      }`}
+                    >
+                      {confirmUnbind ? `Confirm Unbind ${deviceId}` : `Unbind ${deviceId}`}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <input
+                      type="text"
+                      value={bindMac}
+                      onChange={(e) => setBindMac(e.target.value)}
+                      placeholder="Dongle MAC"
+                      className="min-h-[40px] px-3 rounded-xl bg-slate-100 dark:bg-[#121820] border border-slate-300 dark:border-slate-700 font-mono text-slate-900 dark:text-white"
+                    />
+                    <input
+                      type="text"
+                      value={bindName}
+                      onChange={(e) => setBindName(e.target.value)}
+                      placeholder="Site Name"
+                      className="min-h-[40px] px-3 rounded-xl bg-slate-100 dark:bg-[#121820] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white"
+                    />
+                    <input
+                      type="text"
+                      value={bindBrand}
+                      onChange={(e) => setBindBrand(e.target.value)}
+                      placeholder="Brand"
+                      className="min-h-[40px] px-3 rounded-xl bg-slate-100 dark:bg-[#121820] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white"
+                    />
+                    <input
+                      type="text"
+                      value={bindModel}
+                      onChange={(e) => setBindModel(e.target.value)}
+                      placeholder="Model"
+                      className="min-h-[40px] px-3 rounded-xl bg-slate-100 dark:bg-[#121820] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="min-h-[40px] px-4 rounded-xl bg-slate-900 dark:bg-sky-600 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Bind Dongle to Account</span>
+                  </button>
+                </form>
+
+                {/* Password Update */}
+                <form onSubmit={handleChangePassword} className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                  <h3 className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <KeyRound className="w-4 h-4 text-violet-500" />
+                    <span>Change Account Password</span>
+                  </h3>
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="Enter new InverterZone password..."
+                      className="flex-1 min-h-[40px] px-3 rounded-xl bg-slate-100 dark:bg-[#121820] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="submit"
+                      disabled={loading || !newPassword.trim()}
+                      className="min-h-[40px] px-4 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      Update Password
+                    </button>
+                  </div>
+                </form>
               </div>
             )}
           </div>

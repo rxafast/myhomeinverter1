@@ -38,7 +38,9 @@ import {
   CloudTimerItem,
   fetchCloudTimers,
   fetchNearbyBatteries,
+  fetchNearbyBmsFleet,
   NearbyBatteryPlant,
+  NearbyBmsPlant,
   readCloudEndpoint,
   sendInverterCommand,
 } from '../utils/inverterzoneApi';
@@ -656,7 +658,7 @@ export const NearbyDevicesModal: React.FC<{
   onClose,
   onSelectDevice,
 }) => {
-  const [fleetMode, setFleetMode] = useState<'solar' | 'battery'>('solar');
+  const [fleetMode, setFleetMode] = useState<'solar' | 'battery' | 'bms'>('solar');
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'generating' | 'commercial'>('all');
@@ -666,8 +668,10 @@ export const NearbyDevicesModal: React.FC<{
   );
   const [realNearbyPlants, setRealNearbyPlants] = useState<NearbyPlantInfo[]>([]);
   const [batteryPlants, setBatteryPlants] = useState<NearbyPlantInfo[]>([]);
+  const [bmsPlants, setBmsPlants] = useState<NearbyPlantInfo[]>([]);
   const [batteryRadiusKm, setBatteryRadiusKm] = useState<number>(25);
   const [loadingBatteryFleet, setLoadingBatteryFleet] = useState(false);
+  const [loadingBmsFleet, setLoadingBmsFleet] = useState(false);
   const [nextPage, setNextPage] = useState<number | null>(null);
   const [loadingNearby, setLoadingNearby] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -826,6 +830,48 @@ export const NearbyDevicesModal: React.FC<{
     }
   }, [geoCenter.lat, geoCenter.lon, accountSession?.token]);
 
+  const loadBmsFleet = useCallback(async () => {
+    if (!accountSession?.token) return;
+    setLoadingBmsFleet(true);
+    setNearbyError(null);
+    try {
+      const items = await fetchNearbyBmsFleet({
+        token: accountSession.token,
+        lat: geoCenter.lat,
+        lng: geoCenter.lon,
+      });
+      const mapped: NearbyPlantInfo[] = items.map((b: NearbyBmsPlant) => ({
+        id: b.mac,
+        name: b.mac === primaryDeviceId ? `${b.name} (Yours)` : b.name,
+        distance:
+          b.distanceKm !== null && Number.isFinite(b.distanceKm)
+            ? `${b.distanceKm.toFixed(1)} km`
+            : 'Nearby',
+        distanceKm: b.distanceKm ?? undefined,
+        solarW: b.solarW,
+        capacity: 10000,
+        battPct: b.battPercent,
+        type: 'Residential',
+        status:
+          b.battPercent != null
+            ? `BMS SOC ${b.battPercent}%${b.peakW != null ? ` · Peak ${b.peakW} W` : ''}`
+            : 'BMS connected',
+        brand: b.brand,
+        model: b.model,
+        location: b.location,
+        online: true,
+        liveTelemetry: null,
+      }));
+      setBmsPlants(mapped);
+    } catch (err) {
+      setNearbyError(
+        err instanceof Error ? err.message : 'Unable to fetch nearby BMS systems.'
+      );
+    } finally {
+      setLoadingBmsFleet(false);
+    }
+  }, [accountSession?.token, geoCenter.lat, geoCenter.lon, primaryDeviceId]);
+
   useEffect(() => {
     if (open && fleetMode === 'solar' && accountSession?.token) {
       void loadRealNearby(1, false);
@@ -833,7 +879,10 @@ export const NearbyDevicesModal: React.FC<{
     if (open && fleetMode === 'battery') {
       void loadBatteryFleet();
     }
-  }, [open, fleetMode, accountSession?.token, loadRealNearby, loadBatteryFleet]);
+    if (open && fleetMode === 'bms' && accountSession?.token) {
+      void loadBmsFleet();
+    }
+  }, [open, fleetMode, accountSession?.token, loadRealNearby, loadBatteryFleet, loadBmsFleet]);
 
   if (!open) return null;
 
@@ -875,9 +924,11 @@ export const NearbyDevicesModal: React.FC<{
   const activeList =
     fleetMode === 'battery'
       ? batteryPlants
-      : accountSession
-        ? realNearbyPlants
-        : sampleList;
+      : fleetMode === 'bms'
+        ? bmsPlants
+        : accountSession
+          ? realNearbyPlants
+          : sampleList;
 
   const filtered = activeList.filter((item) => {
     const q = searchTerm.toLowerCase();
@@ -895,53 +946,75 @@ export const NearbyDevicesModal: React.FC<{
   const modalTitle =
     fleetMode === 'battery'
       ? `Nearby Battery Fleet (${batteryPlants.length} within ${batteryRadiusKm} km)`
-      : accountSession
-        ? `Nearby Solar Fleet (${realNearbyPlants.length} loaded${
-            accountStats?.nearByCount ? ` · ${accountStats.nearByCount.toLocaleString()} Total` : ''
-          })`
-        : `Nearby Solar Fleet (${sampleList.length} Sample Preview)`;
+      : fleetMode === 'bms'
+        ? `Nearby BMS Systems (${bmsPlants.length} connected)`
+        : accountSession
+          ? `Nearby Solar Fleet (${realNearbyPlants.length} loaded${
+              accountStats?.nearByCount ? ` · ${accountStats.nearByCount.toLocaleString()} Total` : ''
+            })`
+          : `Nearby Solar Fleet (${sampleList.length} Sample Preview)`;
 
-  const isBusy = fleetMode === 'battery' ? loadingBatteryFleet : loadingNearby;
+  const isBusy =
+    fleetMode === 'battery'
+      ? loadingBatteryFleet
+      : fleetMode === 'bms'
+        ? loadingBmsFleet
+        : loadingNearby;
 
   return (
     <ModalShell title={modalTitle} onClose={onClose} wide>
       <div className="space-y-4">
-        {/* Solar Fleet vs Battery Fleet Toggle */}
-        <div className="grid grid-cols-2 gap-2">
+        {/* Solar Fleet vs Battery Fleet vs BMS Connected Toggle */}
+        <div className="grid grid-cols-3 gap-2">
           <button
             type="button"
             onClick={() => setFleetMode('solar')}
-            className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+            className={`min-h-[42px] px-2.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
               fleetMode === 'solar'
                 ? 'bg-emerald-600 text-white'
                 : 'bg-slate-100 dark:bg-[#1B232D] text-slate-700 dark:text-slate-300'
             }`}
           >
-            All Nearby Solar Fleet
+            All Solar Fleet
           </button>
           <button
             type="button"
             onClick={() => setFleetMode('battery')}
-            className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+            className={`min-h-[42px] px-2.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
               fleetMode === 'battery'
                 ? 'bg-emerald-600 text-white'
                 : 'bg-slate-100 dark:bg-[#1B232D] text-slate-700 dark:text-slate-300'
             }`}
           >
-            Battery Fleet ({batteryRadiusKm} km)
+            Battery ({batteryRadiusKm} km)
+          </button>
+          <button
+            type="button"
+            onClick={() => setFleetMode('bms')}
+            className={`min-h-[42px] px-2.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+              fleetMode === 'bms'
+                ? 'bg-emerald-600 text-white'
+                : 'bg-slate-100 dark:bg-[#1B232D] text-slate-700 dark:text-slate-300'
+            }`}
+          >
+            BMS Connected
           </button>
         </div>
 
-        {!accountSession && fleetMode === 'solar' ? (
+        {!accountSession && (fleetMode === 'solar' || fleetMode === 'bms') ? (
           <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-3">
               <Globe className="w-5 h-5 text-emerald-500 shrink-0 mt-0.5" />
               <div className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                 <p className="font-semibold text-slate-900 dark:text-white">
-                  Sign in with your InverterZone account for real nearby plants
+                  {fleetMode === 'bms'
+                    ? 'Sign in to inspect nearby cloud BMS systems'
+                    : 'Sign in with your InverterZone account for real nearby plants'}
                 </p>
                 <p className="mt-0.5">
-                  Showing {sampleList.length} preview items right now (or switch to Battery Fleet above without login). Sign in with your company app login to load all real nearby inverters around you.
+                  {fleetMode === 'bms'
+                    ? 'Company BMS telemetry requires your InverterZone login token so we only display live authenticated systems.'
+                    : `Showing ${sampleList.length} preview items right now (or switch to Battery Fleet above without login). Sign in with your company app login to load all real nearby inverters around you.`}
                 </p>
               </div>
             </div>
@@ -984,7 +1057,9 @@ export const NearbyDevicesModal: React.FC<{
                   onClick={() =>
                     fleetMode === 'battery'
                       ? void loadBatteryFleet()
-                      : void loadRealNearby(1, false)
+                      : fleetMode === 'bms'
+                        ? void loadBmsFleet()
+                        : void loadRealNearby(1, false)
                   }
                   disabled={isBusy}
                   className="min-h-[38px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
@@ -1116,20 +1191,26 @@ export const NearbyDevicesModal: React.FC<{
               <span>
                 {fleetMode === 'battery'
                   ? `Loading battery installations within ${batteryRadiusKm} km of ${geoCenter.label}...`
-                  : debouncedSearch
-                    ? `Searching InverterZone fleet for "${debouncedSearch}"...`
-                    : `Loading nearby inverters around ${geoCenter.label}...`}
+                  : fleetMode === 'bms'
+                    ? `Loading BMS-connected systems near ${geoCenter.label}...`
+                    : debouncedSearch
+                      ? `Searching InverterZone fleet for "${debouncedSearch}"...`
+                      : `Loading nearby inverters around ${geoCenter.label}...`}
               </span>
             </div>
           ) : filtered.length === 0 ? (
             <div className="text-center py-8 text-xs text-slate-500">
               {fleetMode === 'battery'
                 ? `No battery banks found within ${batteryRadiusKm} km of ${geoCenter.label}. Try another city or GPS.`
-                : accountSession
-                  ? debouncedSearch
-                    ? `No nearby InverterZone plants matched "${debouncedSearch}".`
-                    : `No nearby InverterZone installations returned for ${geoCenter.label}. Try tapping Refresh or switching city/GPS.`
-                  : 'No installations found matching your filter.'}
+                : fleetMode === 'bms'
+                  ? accountSession
+                    ? `No BMS-connected inverters found near ${geoCenter.label}.`
+                    : 'Sign in above to view live BMS-connected nearby systems.'
+                  : accountSession
+                    ? debouncedSearch
+                      ? `No nearby InverterZone plants matched "${debouncedSearch}".`
+                      : `No nearby InverterZone installations returned for ${geoCenter.label}. Try tapping Refresh or switching city/GPS.`
+                    : 'No installations found matching your filter.'}
             </div>
           ) : (
             <>

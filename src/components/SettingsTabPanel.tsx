@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Banknote,
   Barcode,
+  BatteryWarning,
   Bell,
   Building2,
   Check,
@@ -682,6 +683,31 @@ export const SettingsTabPanel: React.FC<SettingsTabPanelProps> = ({
               </div>
             </div>
           )}
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80">
+            <StackedSelectField
+              icon={<BatteryWarning className="w-5 h-5 text-slate-700 dark:text-white shrink-0" />}
+              label="Battery Alert Threshold (Cloud Push)"
+              value={String(device.inverterSettings.batAlertPct ?? 20)}
+              options={[
+                { value: '0', label: 'Off (Disabled)' },
+                { value: '10', label: 'Below 10% SOC' },
+                { value: '15', label: 'Below 15% SOC' },
+                { value: '20', label: 'Below 20% SOC' },
+                { value: '25', label: 'Below 25% SOC' },
+                { value: '30', label: 'Below 30% SOC' },
+                { value: '40', label: 'Below 40% SOC' },
+                { value: '50', label: 'Below 50% SOC' },
+              ]}
+              onChange={(val) =>
+                handleInverterField(
+                  'batAlertPct',
+                  Number(val),
+                  val === '0' ? 'Battery Alert Disabled' : `Battery Alert (${val}%)`
+                )
+              }
+            />
+          </div>
         </div>
       </section>
 

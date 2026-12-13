@@ -4,6 +4,8 @@ import {
   BatteryRunwayData,
   fetchBatteryRunway,
   fetchEnergyInsights,
+  resetBackupWindowAuto,
+  saveBackupWindow,
   sendInverterCommand,
 } from '../utils/inverterzoneApi';
 import { InverterZoneAccountSession } from '../utils/inverterzoneAuth';
@@ -13,6 +15,14 @@ interface BatteryRunwayCardProps {
   deviceId: string;
   telemetry: ParsedTelemetry | null;
   accountSession: InverterZoneAccountSession | null;
+}
+
+function timeInputToMinutes(hhmm: string): number {
+  const parts = hhmm.split(':');
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
+  return Math.max(0, Math.min(1439, h * 60 + m));
 }
 
 function minutesToTimeLabel(totalMin: number): string {
@@ -40,6 +50,13 @@ export const BatteryRunwayCard: React.FC<BatteryRunwayCardProps> = ({
   const [savingBatt, setSavingBatt] = useState(false);
   const [battFeedback, setBattFeedback] = useState<string | null>(null);
 
+  // Backup window editor (uses /api/setBackupWindow when signed in)
+  const [editingWindow, setEditingWindow] = useState(false);
+  const [winStart, setWinStart] = useState('16:00');
+  const [winEnd, setWinEnd] = useState('10:00');
+  const [savingWindow, setSavingWindow] = useState(false);
+  const [windowFeedback, setWindowFeedback] = useState<string | null>(null);
+
   const loadRunway = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -60,17 +77,29 @@ export const BatteryRunwayCard: React.FC<BatteryRunwayCardProps> = ({
           setSimLoadW(telemetry.loadWatts);
         }
       }
-      if (ins && typeof ins === 'object') {
-        const obj = ins as Record<string, unknown>;
-        const txt =
-          typeof obj.summary === 'string'
-            ? obj.summary
-            : typeof obj.msg === 'string'
-              ? obj.msg
-              : typeof obj.insight === 'string'
-                ? obj.insight
-                : null;
-        if (txt) setInsightsSummary(txt);
+      if (ins) {
+        const parts: string[] = [];
+        if (ins.peakSolarW != null) {
+          parts.push(
+            `Peak solar ${ins.peakSolarW} W${ins.peakSolarTime ? ` at ${ins.peakSolarTime}` : ''}`
+          );
+        }
+        if (ins.peakLoadW != null) {
+          parts.push(
+            `Peak load ${ins.peakLoadW} W${ins.peakLoadTime ? ` at ${ins.peakLoadTime}` : ''}`
+          );
+        }
+        if (ins.gridOffMinutes != null) {
+          parts.push(`Grid off ${ins.gridOffMinutes} min`);
+        }
+        if (ins.previous && ins.compareLabel) {
+          parts.push(
+            `Prior (${ins.compareLabel}): ${ins.previous.todaySolar.toFixed(1)} kWh solar · ${ins.previous.todayLoad.toFixed(1)} kWh load`
+          );
+        }
+        setInsightsSummary(parts.length > 0 ? parts.join(' · ') : null);
+      } else {
+        setInsightsSummary(null);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to fetch battery runway');
@@ -121,6 +150,45 @@ export const BatteryRunwayCard: React.FC<BatteryRunwayCardProps> = ({
     }
   };
 
+  const handleSaveBackupWindow = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accountSession?.token) return;
+    setSavingWindow(true);
+    setWindowFeedback(null);
+    try {
+      const startMin = timeInputToMinutes(winStart);
+      const endMin = timeInputToMinutes(winEnd);
+      const res = await saveBackupWindow(accountSession.token, deviceId, startMin, endMin);
+      setWindowFeedback(res.accepted ? `Backup window updated (${winStart} – ${winEnd})` : res.msg);
+      if (res.accepted) {
+        void loadRunway();
+      }
+    } catch (err) {
+      setWindowFeedback(err instanceof Error ? err.message : 'Unable to save backup window');
+    } finally {
+      setSavingWindow(false);
+    }
+  };
+
+  const handleResetBackupWindow = async () => {
+    if (!accountSession?.token) return;
+    setSavingWindow(true);
+    setWindowFeedback(null);
+    try {
+      const res = await resetBackupWindowAuto(accountSession.token, deviceId);
+      setWinStart('16:00');
+      setWinEnd('10:00');
+      setWindowFeedback(res.accepted ? 'Backup window restored to Auto (16:00 – 10:00)' : res.msg);
+      if (res.accepted) {
+        void loadRunway();
+      }
+    } catch (err) {
+      setWindowFeedback(err instanceof Error ? err.message : 'Unable to reset backup window');
+    } finally {
+      setSavingWindow(false);
+    }
+  };
+
   return (
     <section className="mb-4 rounded-3xl bg-[#111720] border border-slate-800/80 p-5 shadow-sm text-white">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
@@ -135,13 +203,28 @@ export const BatteryRunwayCard: React.FC<BatteryRunwayCardProps> = ({
         </div>
         <div className="flex items-center gap-2">
           {accountSession && (
-            <button
-              type="button"
-              onClick={() => setEditingBatt((v) => !v)}
-              className="min-h-[38px] px-3 rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 text-xs font-medium text-slate-200 cursor-pointer"
-            >
-              {editingBatt ? 'Close Setup' : 'Configure Pack'}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingWindow((v) => !v);
+                  setEditingBatt(false);
+                }}
+                className="min-h-[38px] px-3 rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                {editingWindow ? 'Close Window' : 'Backup Window'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingBatt((v) => !v);
+                  setEditingWindow(false);
+                }}
+                className="min-h-[38px] px-3 rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                {editingBatt ? 'Close Setup' : 'Configure Pack'}
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -154,6 +237,57 @@ export const BatteryRunwayCard: React.FC<BatteryRunwayCardProps> = ({
           </button>
         </div>
       </div>
+
+      {editingWindow && accountSession && (
+        <form
+          onSubmit={handleSaveBackupWindow}
+          className="mb-4 p-3.5 rounded-2xl bg-[#161F2B] border border-slate-700/80 space-y-3 text-xs"
+        >
+          <p className="text-slate-300 font-medium">
+            Schedule Priority Backup Hours (cloud outage reserve window)
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <label className="block">
+              <span className="text-slate-400">Window Start</span>
+              <input
+                type="time"
+                value={winStart}
+                onChange={(e) => setWinStart(e.target.value)}
+                className="mt-1 w-full min-h-[40px] px-3 rounded-lg bg-[#0D1218] border border-slate-700 font-mono text-white"
+              />
+            </label>
+            <label className="block">
+              <span className="text-slate-400">Window End</span>
+              <input
+                type="time"
+                value={winEnd}
+                onChange={(e) => setWinEnd(e.target.value)}
+                className="mt-1 w-full min-h-[40px] px-3 rounded-lg bg-[#0D1218] border border-slate-700 font-mono text-white"
+              />
+            </label>
+            <div className="flex items-end gap-2">
+              <button
+                type="submit"
+                disabled={savingWindow}
+                className="flex-1 min-h-[40px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {savingWindow ? 'Saving...' : 'Save'}
+              </button>
+              <button
+                type="button"
+                disabled={savingWindow}
+                onClick={() => void handleResetBackupWindow()}
+                className="min-h-[40px] px-3 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 font-semibold cursor-pointer disabled:opacity-60"
+              >
+                Auto
+              </button>
+            </div>
+          </div>
+          {windowFeedback && (
+            <p className="text-xs text-emerald-400 font-medium">{windowFeedback}</p>
+          )}
+        </form>
+      )}
 
       {editingBatt && accountSession && (
         <form
