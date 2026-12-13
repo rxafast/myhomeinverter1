@@ -36,6 +36,7 @@ import { Stat2TabPanel } from './Stat2TabPanel';
 import { TelemetryCharts } from './TelemetryCharts';
 import { TestTabPanel } from './TestTabPanel';
 import { CloudAlertsHistorySection } from './CloudAlertsHistorySection';
+import { RealtimeWeatherCard } from './RealtimeWeatherCard';
 import { InverterZoneAccountSession } from '../utils/inverterzoneAuth';
 
 interface DeviceDetailViewProps {
@@ -223,64 +224,74 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
         {/* TAB 1: REALTIME */}
         {activeTab === 'realtime' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            <section className="lg:col-span-5 rounded-2xl bg-white dark:bg-[#171E26] border border-slate-200 dark:border-slate-800/80 p-5">
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <div>
-                  <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                    Live Power Routing
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {device.inverterSettings.inverterCompany} ·{' '}
-                    {device.inverterSettings.inverterModel}
-                  </p>
-                </div>
-                <span className="text-xs font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                  {telemetry?.stale ? 'Cached' : 'Live'}
-                </span>
-              </div>
-
-              {telemetry ? (
-                <>
-                  <PowerFlowDiagram
-                    telemetry={telemetry}
-                    pvInstalled={device.solarPanels.pvInstalled}
-                  />
-
-                  <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs">
-                    <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
-                      <span>Output Mode ({telemetry.mode})</span>
-                      <span className="font-medium text-slate-900 dark:text-slate-200">
-                        {describeOutputMode(telemetry.mode)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
-                      <span>Charger Priority ({telemetry.chargingMode})</span>
-                      <span className="font-medium text-slate-900 dark:text-slate-200">
-                        {describeChargingMode(telemetry.chargingMode)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
-                      <span>Input Range · Nominal Out</span>
-                      <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-200">
-                        {device.inverterSettings.inputRange} ·{' '}
-                        {device.inverterSettings.outputVoltage}V
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
-                      <span>Installed PV ({device.solarPanels.company})</span>
-                      <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-200">
-                        {device.solarPanels.panelCount} × {device.solarPanels.panelWatts}W ={' '}
-                        {device.solarPanels.pvInstalled}W
-                      </span>
-                    </div>
+            <div className="lg:col-span-5 space-y-4">
+              <section className="rounded-2xl bg-white dark:bg-[#171E26] border border-slate-200 dark:border-slate-800/80 p-5">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                      Live Power Routing
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {device.inverterSettings.inverterCompany} ·{' '}
+                      {device.inverterSettings.inverterModel}
+                    </p>
                   </div>
-                </>
-              ) : (
-                <div className="h-52 flex items-center justify-center text-sm text-slate-500">
-                  Loading live inverter telemetry...
+                  <span className="text-xs font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {telemetry?.stale ? 'Cached' : 'Live'}
+                  </span>
                 </div>
-              )}
-            </section>
+
+                {telemetry ? (
+                  <>
+                    <PowerFlowDiagram
+                      telemetry={telemetry}
+                      pvInstalled={device.solarPanels.pvInstalled}
+                    />
+
+                    <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs">
+                      <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                        <span>Output Mode ({telemetry.mode})</span>
+                        <span className="font-medium text-slate-900 dark:text-slate-200">
+                          {describeOutputMode(telemetry.mode)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                        <span>Charger Priority ({telemetry.chargingMode})</span>
+                        <span className="font-medium text-slate-900 dark:text-slate-200">
+                          {describeChargingMode(telemetry.chargingMode)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                        <span>Input Range · Nominal Out</span>
+                        <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-200">
+                          {device.inverterSettings.inputRange} ·{' '}
+                          {device.inverterSettings.outputVoltage}V
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                        <span>Installed PV ({device.solarPanels.company})</span>
+                        <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-200">
+                          {device.solarPanels.panelCount} × {device.solarPanels.panelWatts}W ={' '}
+                          {device.solarPanels.pvInstalled}W
+                        </span>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="h-52 flex items-center justify-center text-sm text-slate-500">
+                    Loading live inverter telemetry...
+                  </div>
+                )}
+              </section>
+
+              <RealtimeWeatherCard
+                deviceId={device.id}
+                pvInstalledWatts={device.solarPanels.pvInstalled}
+                telemetry={telemetry}
+                nowTimestamp={nowTimestamp}
+                accountSession={accountSession}
+              />
+            </div>
 
             <div className="lg:col-span-7 space-y-4">
               {/* Multi-MPPT String Analyzer (PV1 · PV2 · PV3) */}
